@@ -1,0 +1,47 @@
+{
+  "max_posts_per_run": 8,
+  "max_urgent_per_run": 3,
+  "max_history": 500,
+  "daily_hour_ist": 7,
+  "urgent_keywords": [
+    "jee main", "jee advanced", "cuet", "neet", "bitsat", "viteee", "wbjee", "mht cet", "kcet",
+    "comedk", "iiser", "niser", "nda", "upsc", "ssc cgl", "ssc chsl", "ssc gd", "ssc mts",
+    "railway", "rrb", "ibps", "sbi po", "sbi clerk", "rbi", "agniveer", "cuet ug", "delhi university"
+  ],
+  "feeds": [
+    {
+      "name": "FreeJobAlert",
+      "category": "Sarkari Naukri Form",
+      "url": "https://www.freejobalert.com/feed/",
+      "keywords": []
+    },
+    {
+      "name": "SarkariExam",
+      "category": "Sarkari Naukri Form",
+      "url": "https://www.sarkariexam.com/feed/",
+      "keywords": []
+    },
+    {
+      "name": "Indian Express Education",
+      "category": "Admission & Entrance Exam",
+      "url": "https://indianexpress.com/section/education/feed/",
+      "keywords": [
+        "admission", "entrance", "exam", "form", "application",
+        "jee", "cuet", "btech", "b.tech", "bsc", "b.sc",
+        "neet", "bitsat", "viteee", "12th", "counselling", "registration"
+      ]
+    },
+    {
+      "name": "Google News (Sarkari Naukri)",
+      "category": "Sarkari Naukri Form",
+      "url": "https://news.google.com/rss/search?q=sarkari+naukri+OR+govt+job+application+form+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
+      "keywords": []
+    },
+    {
+      "name": "Google News (12th Entrance & Admission)",
+      "category": "Admission & Entrance Exam",
+      "url": "https://news.google.com/rss/search?q=(JEE+OR+CUET+OR+BTech+OR+BSc+OR+BITSAT+OR+VITEEE)+entrance+exam+OR+admission+form+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
+      "keywords": []
+    }
+  ]
+}
