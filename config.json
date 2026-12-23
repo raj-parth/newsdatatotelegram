@@ -1,5 +1,5 @@
 {
-  "max_posts_per_run": 8,
+  "max_posts_per_run": 6,
   "max_urgent_per_run": 3,
   "max_history": 500,
   "daily_hour_ist": 7,
