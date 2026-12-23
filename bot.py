@@ -231,58 +231,6 @@ def fetch_feed_items(feed_cfg: dict[str, Any]) -> list[dict[str, str]]:
     return items
 
 
-def format_date_banner(now_ist: datetime) -> str:
-    """Create a broad daily date separator banner for Telegram."""
-    date_str = now_ist.strftime("%d %B %Y").upper()
-    day_str = now_ist.strftime("%A").upper()
-    return (
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📅 <b>{date_str} • {day_str}</b>\n"
-        "🌅 <b>SUBAH 7:00 AM — AAJ KE FORMS &amp; EXAMS</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━"
-    )
-
-
-def format_digest_item(index: int, item: dict[str, str]) -> str:
-    """Format a single compact entry for the compiled daily digest."""
-    category = html.escape(item["category"])
-    headline = html.escape(item["hinglish_headline"])
-    summary = html.escape(item["hinglish_summary"])
-    exact_line = html.escape(first_sentence(item["exact_line"] or item["title"], max_len=150))
-    source = html.escape(item["source"])
-    link = html.escape(item["link"], quote=True)
-
-    return (
-        f"<b>{index}. {headline}</b>\n"
-        f"🏷 <i>{category}</i> | 📰 {source}\n"
-        f"📝 {summary}\n"
-        f'💬 <i>"{exact_line}"</i>\n'
-        f'🔗 <a href="{link}">Apply / Full Details</a>'
-    )
-
-
-def build_digest_chunks(items: list[dict[str, str]], max_chars: int = 3900) -> list[str]:
-    """Pack all daily items into one message (or minimal chunks under Telegram's 4096 limit)."""
-    chunks: list[str] = []
-    current_parts: list[str] = []
-    current_len = 0
-
-    for idx, item in enumerate(items, start=1):
-        block = format_digest_item(idx, item)
-        sep_len = 2 if current_parts else 0
-        if current_parts and current_len + sep_len + len(block) > max_chars:
-            chunks.append("\n\n".join(current_parts))
-            current_parts = [block]
-            current_len = len(block)
-        else:
-            current_parts.append(block)
-            current_len += sep_len + len(block)
-
-    if current_parts:
-        chunks.append("\n\n".join(current_parts))
-    return chunks
-
-
 def format_telegram_message(item: dict[str, str], max_chars: int = 1000) -> str:
     """Format the Hinglish news item into the Telegram HTML template."""
     category = html.escape(item["category"])
@@ -314,13 +262,7 @@ def format_telegram_message(item: dict[str, str], max_chars: int = 1000) -> str:
     return msg
 
 
-def send_to_telegram(
-    token: str,
-    chat_id: str,
-    caption: str,
-    image_url: str = "",
-    disable_preview: bool = False,
-) -> None:
+def send_to_telegram(token: str, chat_id: str, caption: str, image_url: str) -> None:
     """Send photo+caption to Telegram, falling back to text message if needed."""
     if image_url:
         photo_url = f"https://api.telegram.org/bot{token}/sendPhoto"
@@ -346,7 +288,7 @@ def send_to_telegram(
                 "chat_id": chat_id,
                 "text": caption,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": disable_preview,
+                "disable_web_page_preview": False,
             },
             timeout=REQUEST_TIMEOUT,
         )
@@ -464,49 +406,28 @@ def main() -> int:
         return 0
 
     print(f"Found {len(raw_items)} new update(s).")
-    enriched_items: list[dict[str, str]] = []
     for item in raw_items:
         page_img, exact_line = scrape_article_details(item["link"], item["raw_summary"])
-        item["image_url"] = item["rss_image"] or page_img
+        image_url = item["rss_image"] or page_img
         hinglish_headline, hinglish_summary = generate_hinglish(
             item["title"], item["raw_summary"] or exact_line, item["category"]
         )
+
         item["exact_line"] = exact_line
         item["hinglish_headline"] = hinglish_headline
         item["hinglish_summary"] = hinglish_summary
-        enriched_items.append(item)
+        caption = format_telegram_message(item)
 
-    if effective_mode == "daily":
-        banner = format_date_banner(now_ist)
-        chunks = build_digest_chunks(enriched_items)
         if args.dry_run:
-            print(banner)
-            for chunk in chunks:
-                print("=" * 50)
-                print(chunk)
-            return 0
+            print("=" * 50)
+            print(f"IMAGE: {image_url or '(none)'}")
+            print(caption)
+            continue
 
-        send_to_telegram(token, chat_id, banner, disable_preview=True)
-        time.sleep(1.0)
-        for chunk in chunks:
-            send_to_telegram(token, chat_id, chunk, disable_preview=True)
-            time.sleep(1.5)
-        for item in enriched_items:
-            sent_ids.append(item["id"])
-        print(f"Sent daily digest with {len(enriched_items)} item(s) in {len(chunks)} message(s).")
-    else:
-        for item in enriched_items:
-            caption = format_telegram_message(item)
-            if args.dry_run:
-                print("=" * 50)
-                print(f"IMAGE: {item['image_url'] or '(none)'}")
-                print(caption)
-                continue
-
-            send_to_telegram(token, chat_id, caption, item["image_url"])
-            sent_ids.append(item["id"])
-            print(f"Sent urgent: {item['hinglish_headline']}")
-            time.sleep(1.5)
+        send_to_telegram(token, chat_id, caption, image_url)
+        sent_ids.append(item["id"])
+        print(f"Sent: {hinglish_headline}")
+        time.sleep(1.5)
 
     if not args.dry_run:
         state["sent_ids"] = sent_ids[-max_history:]
