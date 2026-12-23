@@ -231,6 +231,77 @@ def fetch_feed_items(feed_cfg: dict[str, Any]) -> list[dict[str, str]]:
     return items
 
 
+def format_whatsapp_text(item: dict[str, str]) -> str:
+    """Format a Hinglish news item using WhatsApp markdown."""
+    return (
+        f"📢 *{item['category']}*\n\n"
+        f"🔥 *{item['hinglish_headline']}*\n\n"
+        f"📝 *Summary:*\n{item['hinglish_summary']}\n\n"
+        f"💬 *Exact Line from Source:*\n\"{item['exact_line'] or item['title']}\"\n\n"
+        f"🔗 {item['link']} | 📰 {item['source']}"
+    )
+
+
+def send_to_whatsapp(
+    token: str,
+    phone_number_id: str,
+    to_number: str,
+    item: dict[str, str],
+    template_name: str = "",
+    template_lang: str = "en",
+) -> None:
+    """Send update via official Meta WhatsApp Cloud API (template or media/text)."""
+    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    if template_name:
+        payload: dict[str, Any] = {
+            "messaging_product": "whatsapp",
+            "to": to_number,
+            "type": "template",
+            "template": {
+                "name": template_name,
+                "language": {"code": template_lang},
+                "components": [
+                    {
+                        "type": "body",
+                        "parameters": [
+                            {"type": "text", "text": item["hinglish_headline"][:250]},
+                            {"type": "text", "text": item["hinglish_summary"][:500]},
+                            {"type": "text", "text": (item["exact_line"] or item["title"])[:300]},
+                            {"type": "text", "text": item["link"][:500]},
+                        ],
+                    }
+                ],
+            },
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
+        resp.raise_for_status()
+        return
+
+    text_body = format_whatsapp_text(item)
+    image_url = item.get("image_url", "")
+    if image_url:
+        img_payload = {
+            "messaging_product": "whatsapp",
+            "to": to_number,
+            "type": "image",
+            "image": {"link": image_url, "caption": text_body[:1024]},
+        }
+        resp = requests.post(url, headers=headers, json=img_payload, timeout=REQUEST_TIMEOUT)
+        if resp.ok:
+            return
+
+    txt_payload = {
+        "messaging_product": "whatsapp",
+        "to": to_number,
+        "type": "text",
+        "text": {"preview_url": True, "body": text_body[:4096]},
+    }
+    resp = requests.post(url, headers=headers, json=txt_payload, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+
+
 def format_telegram_message(item: dict[str, str], max_chars: int = 1000) -> str:
     """Format the Hinglish news item into the Telegram HTML template."""
     category = html.escape(item["category"])
@@ -363,9 +434,21 @@ def main() -> int:
     load_dotenv(BASE_DIR / ".env")
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    wa_token = os.getenv("WHATSAPP_TOKEN", "").strip()
+    wa_phone_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+    wa_to = os.getenv("WHATSAPP_TO", "").strip()
+    wa_template = os.getenv("WHATSAPP_TEMPLATE_NAME", "").strip()
+    wa_lang = os.getenv("WHATSAPP_TEMPLATE_LANG", "en").strip() or "en"
 
-    if not args.dry_run and (not token or not chat_id):
-        print("[ERROR] Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.", file=sys.stderr)
+    has_telegram = bool(token and chat_id)
+    has_whatsapp = bool(wa_token and wa_phone_id and wa_to)
+
+    if not args.dry_run and not has_telegram and not has_whatsapp:
+        print(
+            "[ERROR] Configure Telegram (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID) "
+            "or WhatsApp (WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID + WHATSAPP_TO).",
+            file=sys.stderr,
+        )
         return 1
 
     config = load_json(CONFIG_PATH, {"max_posts_per_run": 8, "max_history": 500, "feeds": []})
@@ -424,7 +507,11 @@ def main() -> int:
             print(caption)
             continue
 
-        send_to_telegram(token, chat_id, caption, image_url)
+        if has_telegram:
+            send_to_telegram(token, chat_id, caption, image_url)
+        if has_whatsapp:
+            item["image_url"] = image_url
+            send_to_whatsapp(wa_token, wa_phone_id, wa_to, item, wa_template, wa_lang)
         sent_ids.append(item["id"])
         print(f"Sent: {hinglish_headline}")
         time.sleep(1.5)
