@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+from calendar import timegm
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -133,21 +134,71 @@ def scrape_article_details(url: str, fallback_summary: str) -> tuple[str, str]:
     return image_url, exact_line
 
 
-def generate_hinglish(title: str, summary: str, category: str) -> tuple[str, str]:
-    """Convert Headline & Summary into natural Hinglish via Groq or Gemini free API."""
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+def is_fresh_entry(entry: Any, max_age_days: int) -> bool:
+    """Reject stale RSS items older than `max_age_days`."""
+    parsed_time = entry.get("published_parsed") or entry.get("updated_parsed")
+    if not parsed_time:
+        return True
+    try:
+        published_dt = datetime.fromtimestamp(timegm(parsed_time), tz=timezone.utc)
+        age = datetime.now(timezone.utc) - published_dt
+        return age <= timedelta(days=max_age_days)
+    except Exception:
+        return True
+
+
+def verify_and_generate_hinglish(
+    title: str,
+    source: str,
+    category: str,
+    exact_line: str,
+    summary_text: str,
+) -> dict[str, Any]:
+    """Verify authenticity/relevance via Gemini (with Google Search) or Groq, and build Hinglish copy."""
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
 
     prompt = (
-        "Convert the following Indian student/job news into natural Hinglish "
-        "(Hindi written in English/Roman script, simple and clear for Indian students).\n"
+        "You are a strict fact-checker for an Indian student & government job Telegram channel.\n"
+        "Verify whether this news item is a REAL, legitimate, currently active/upcoming update for:\n"
+        "1) Sarkari Naukri / Government Job recruitment form or official exam/result/admit card\n"
+        "2) College Admission form or After-12th Entrance Exam (JEE, CUET, NEET, B.Tech, B.Sc, BITSAT, VITEEE, etc.)\n\n"
+        "REJECT (set is_valid=false) if it is:\n"
+        "- Fake, clickbait, rumor, opinion/editorial, coaching ad, or unrelated general news\n"
+        "- Expired/old form or a tiny unrelated local/private walk-in\n\n"
+        f"Source: {source}\n"
         f"Category: {category}\n"
         f"Title: {title}\n"
-        f"Details: {summary or title}\n\n"
-        "Return ONLY valid JSON with two keys:\n"
-        '{"headline": "short catchy Hinglish headline (max 15 words)", '
-        '"summary": "2 crisp Hinglish sentences covering key details like exam/post, eligibility or dates if mentioned (max 45 words)"}'
+        f"Source Text: {summary_text or exact_line or title}\n\n"
+        "Return ONLY valid JSON with keys:\n"
+        '{"is_valid": true or false, '
+        '"reason": "short 1-line verification reason", '
+        '"headline": "short accurate Hinglish headline (max 15 words, Roman script)", '
+        '"summary": "2 crisp factual Hinglish sentences based ONLY on verified facts (max 45 words)"}'
     )
+
+    if gemini_key:
+        try:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "tools": [{"google_search": {}}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
+                timeout=20,
+            )
+            resp.raise_for_status()
+            raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            data = json.loads(raw)
+            return {
+                "is_valid": bool(data.get("is_valid", False)),
+                "reason": str(data.get("reason", "")).strip(),
+                "headline": str(data.get("headline", title)).strip(),
+                "summary": str(data.get("summary", summary_text or title)).strip(),
+            }
+        except Exception as exc:
+            print(f"[WARN] Gemini verification fallback: {exc}", file=sys.stderr)
 
     if groq_key:
         try:
@@ -158,43 +209,35 @@ def generate_hinglish(title: str, summary: str, category: str) -> tuple[str, str
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": "llama-3.1-8b-instant",
+                    "model": "llama-3.3-70b-versatile",
                     "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.4,
+                    "temperature": 0.2,
                     "response_format": {"type": "json_object"},
                 },
-                timeout=REQUEST_TIMEOUT,
+                timeout=20,
             )
             resp.raise_for_status()
             data = json.loads(resp.json()["choices"][0]["message"]["content"])
-            return str(data["headline"]).strip(), str(data["summary"]).strip()
+            return {
+                "is_valid": bool(data.get("is_valid", False)),
+                "reason": str(data.get("reason", "")).strip(),
+                "headline": str(data.get("headline", title)).strip(),
+                "summary": str(data.get("summary", summary_text or title)).strip(),
+            }
         except Exception as exc:
-            print(f"[WARN] Groq Hinglish fallback: {exc}", file=sys.stderr)
+            print(f"[WARN] Groq verification fallback: {exc}", file=sys.stderr)
 
-    if gemini_key:
-        try:
-            resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-                timeout=REQUEST_TIMEOUT,
-            )
-            resp.raise_for_status()
-            raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            data = json.loads(raw)
-            return str(data["headline"]).strip(), str(data["summary"]).strip()
-        except Exception as exc:
-            print(f"[WARN] Gemini Hinglish fallback: {exc}", file=sys.stderr)
-
-    # Fallback if no AI key is configured
-    clean_sum = first_sentence(summary, max_len=200) or title
-    return title, clean_sum
+    clean_sum = first_sentence(summary_text or exact_line, max_len=200) or title
+    return {
+        "is_valid": True,
+        "reason": "no-ai-key-configured",
+        "headline": title,
+        "summary": clean_sum,
+    }
 
 
-def fetch_feed_items(feed_cfg: dict[str, Any]) -> list[dict[str, str]]:
-    """Fetch and filter entries from a single configured RSS feed."""
+def fetch_feed_items(feed_cfg: dict[str, Any], max_age_days: int = 3) -> list[dict[str, str]]:
+    """Fetch and filter fresh entries from a single configured RSS feed."""
     feed_name = feed_cfg.get("name", "News")
     category = feed_cfg.get("category", "Update")
     feed_url = feed_cfg.get("url", "")
@@ -206,6 +249,8 @@ def fetch_feed_items(feed_cfg: dict[str, Any]) -> list[dict[str, str]]:
 
     items: list[dict[str, str]] = []
     for entry in parsed.entries:
+        if not is_fresh_entry(entry, max_age_days):
+            continue
         link = (entry.get("link") or "").strip()
         title = clean_text(entry.get("title") or "")
         if not link or not title:
@@ -385,21 +430,24 @@ def collect_new_items(
     limit: int,
     urgent_only: bool = False,
     urgent_keywords: list[str] | None = None,
+    max_per_feed: int = 2,
+    max_age_days: int = 3,
 ) -> list[dict[str, str]]:
-    """Collect up to `limit` unseen items across all configured feeds."""
-    new_items: list[dict[str, str]] = []
-    seen_in_run: set[str] = set()
+    """Collect up to `limit` unseen items in round-robin across all feeds."""
     urgent_kws = urgent_keywords or []
+    seen_in_run: set[str] = set()
+    feed_buckets: list[list[dict[str, str]]] = []
 
     for feed_cfg in feeds:
         if not feed_cfg.get("url"):
             continue
         try:
-            entries = fetch_feed_items(feed_cfg)
+            entries = fetch_feed_items(feed_cfg, max_age_days=max_age_days)
         except Exception as exc:
             print(f"[WARN] Failed '{feed_cfg.get('name')}': {exc}", file=sys.stderr)
             continue
 
+        bucket: list[dict[str, str]] = []
         for item in entries:
             item_id = item["id"]
             if item_id in sent_set or item_id in seen_in_run:
@@ -409,9 +457,26 @@ def collect_new_items(
             elif urgent_only:
                 continue
             seen_in_run.add(item_id)
-            new_items.append(item)
-            if len(new_items) >= limit:
-                return new_items
+            bucket.append(item)
+            if len(bucket) >= max_per_feed:
+                break
+        if bucket:
+            feed_buckets.append(bucket)
+
+    # Interleave items round-robin so no single website dominates the run
+    new_items: list[dict[str, str]] = []
+    round_idx = 0
+    while len(new_items) < limit:
+        added_this_round = False
+        for bucket in feed_buckets:
+            if round_idx < len(bucket):
+                new_items.append(bucket[round_idx])
+                added_this_round = True
+                if len(new_items) >= limit:
+                    break
+        if not added_this_round:
+            break
+        round_idx += 1
 
     return new_items
 
@@ -473,13 +538,18 @@ def main() -> int:
     sent_set = set(sent_ids)
     max_history = int(config.get("max_history", 500))
 
+    max_per_feed = int(config.get("max_per_feed_per_run", 2))
+    max_age_days = int(config.get("max_article_age_days", 3))
+
     print(f"Running in '{effective_mode}' mode (IST: {now_ist.strftime('%Y-%m-%d %H:%M')}).")
     raw_items = collect_new_items(
         config.get("feeds", []),
         sent_set,
-        limit,
+        limit * 2,  # fetch extra candidates in case verification rejects some
         urgent_only=urgent_only,
         urgent_keywords=urgent_keywords,
+        max_per_feed=max_per_feed,
+        max_age_days=max_age_days,
     )
     if not raw_items:
         print("No matching new updates found.")
@@ -488,23 +558,39 @@ def main() -> int:
             save_json(STATE_PATH, state)
         return 0
 
-    print(f"Found {len(raw_items)} new update(s).")
+    print(f"Verifying {len(raw_items)} candidate update(s)...")
+    posted_count = 0
     for item in raw_items:
+        if posted_count >= limit:
+            break
+
         page_img, exact_line = scrape_article_details(item["link"], item["raw_summary"])
         image_url = item["rss_image"] or page_img
-        hinglish_headline, hinglish_summary = generate_hinglish(
-            item["title"], item["raw_summary"] or exact_line, item["category"]
+        verified = verify_and_generate_hinglish(
+            item["title"],
+            item["source"],
+            item["category"],
+            exact_line,
+            item["raw_summary"],
         )
 
+        if not verified["is_valid"]:
+            print(f"[SKIP] Rejected '{item['title']}': {verified['reason']}")
+            if not args.dry_run:
+                sent_ids.append(item["id"])
+            continue
+
         item["exact_line"] = exact_line
-        item["hinglish_headline"] = hinglish_headline
-        item["hinglish_summary"] = hinglish_summary
+        item["hinglish_headline"] = verified["headline"]
+        item["hinglish_summary"] = verified["summary"]
         caption = format_telegram_message(item)
 
         if args.dry_run:
             print("=" * 50)
+            print(f"SOURCE: {item['source']} | VERIFIED: {verified['reason']}")
             print(f"IMAGE: {image_url or '(none)'}")
             print(caption)
+            posted_count += 1
             continue
 
         if has_telegram:
@@ -513,7 +599,8 @@ def main() -> int:
             item["image_url"] = image_url
             send_to_whatsapp(wa_token, wa_phone_id, wa_to, item, wa_template, wa_lang)
         sent_ids.append(item["id"])
-        print(f"Sent: {hinglish_headline}")
+        posted_count += 1
+        print(f"Sent ({item['source']}): {verified['headline']}")
         time.sleep(1.5)
 
     if not args.dry_run:
